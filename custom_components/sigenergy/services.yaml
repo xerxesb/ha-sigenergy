@@ -1,0 +1,27 @@
+sigenergy.set_mode:
+  name: Set Sigenergy Mode
+  description: Set mode with optional power and duration (30/60/90/120).
+  fields:
+    mode:
+      required: true
+      selector:
+        select:
+          options:
+            - charge
+            - discharge
+            - hold
+            - self_consume
+            - stop
+    duration:
+      required: false
+      selector:
+        select:
+          options: [30, 60, 90, 120]
+    power:
+      required: false
+      selector:
+        number:
+          min: 0.5
+          max: 16
+          step: 0.5
+          unit_of_measurement: kW
