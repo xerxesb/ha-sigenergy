@@ -3,91 +3,75 @@ from __future__ import annotations
 import logging
 from datetime import timedelta
 
+import voluptuous as vol
+
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
-from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
+from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+
+from .api import DURATIONS, MODE_CODES, SigenApi, SigenApiError, SigenAuthError
 
 DOMAIN = "sigenergy"
 PLATFORMS = ["sensor"]
+SCAN_INTERVAL = timedelta(seconds=30)
 _LOGGER = logging.getLogger(__name__)
 
-
-class SigenClient:
-    def __init__(self, base: str, token: str, station_id: str, verify: bool):
-        import requests
-        self.base = base
-        self.token = token
-        self.station_id = station_id
-        self.verify = verify
-        self.session = requests.Session()
-
-    def _auth_headers(self) -> dict[str, str]:
-        return {
-            "Authorization": f"bearer {self.token}",
-            "Content-Type": "application/json; charset=utf-8",
-        }
-
-    def energyflow(self) -> dict:
-        url = f"{self.base}/device/energy-flow/instant?stationId={self.station_id}"
-        r = self.session.get(url, headers=self._auth_headers(), timeout=10, verify=self.verify)
-        r.raise_for_status()
-        return r.json()
-
-    def set_mode(self, mode_code: str, duration: str, power_limitation: str = "") -> dict:
-        body = {
-            "enable": mode_code != "",
-            "stationId": int(self.station_id),
-            "mode": mode_code,
-            "duration": duration,
-            "powerLimitation": power_limitation,
-        }
-        url = f"{self.base}/device/energy-profile/instant/manunal"
-        r = self.session.put(url, headers=self._auth_headers(), json=body, timeout=10, verify=self.verify)
-        r.raise_for_status()
-        return r.json()
+SET_MODE_SCHEMA = vol.Schema({
+    vol.Required("mode"): vol.In(list(MODE_CODES)),
+    vol.Optional("duration", default=30): vol.All(vol.Coerce(int), vol.In(DURATIONS)),
+    vol.Optional("power"): vol.All(vol.Coerce(float), vol.Range(min=0.5, max=16)),
+})
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     data = entry.data
-    client = SigenClient(data["base"], data["token"], data["station_id"], data.get("verify", False))
 
-    async def _async_update() -> dict:
-        return await hass.async_add_executor_job(client.energyflow)
+    def _save_tokens(token: str, refresh: str | None) -> None:
+        hass.config_entries.async_update_entry(entry, data={**entry.data, "token": token, "refresh_token": refresh or ""})
 
-    coordinator = DataUpdateCoordinator(
-        hass,
-        _LOGGER,
-        name=DOMAIN,
-        update_method=_async_update,
-        update_interval=timedelta(seconds=15),
-    )
+    api = SigenApi(async_get_clientsession(hass), data["base"], data["token"], data["station_id"],
+                   refresh_token=data.get("refresh_token") or None, verify=data.get("verify", True),
+                   on_tokens=_save_tokens)
+
+    async def _update() -> dict:
+        try:
+            return await api.energy_flow()
+        except SigenAuthError as err:
+            raise ConfigEntryAuthFailed(str(err)) from err
+        except Exception as err:  # noqa: BLE001 - surface any cloud failure as unavailable
+            raise UpdateFailed(str(err)) from err
+
+    coordinator = DataUpdateCoordinator(hass, _LOGGER, name=DOMAIN, update_method=_update,
+                                        update_interval=SCAN_INTERVAL, config_entry=entry)
     await coordinator.async_config_entry_first_refresh()
-
-    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = {
-        "client": client,
-        "coordinator": coordinator,
-    }
-
+    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = {"api": api, "coordinator": coordinator}
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
-    async def handle_service(call):
-        mode = call.data.get("mode")
-        duration = str(call.data.get("duration", 30))
-        power = call.data.get("power")
-        code_map = {"charge": "0", "discharge": "1", "hold": "2", "self_consume": "3", "stop": ""}
-        code = code_map.get(mode, "")
-        power_str = ""
-        if mode in ("charge", "discharge") and power is not None:
-            power_str = str(int(round(float(power))))
-        resp = await hass.async_add_executor_job(client.set_mode, code, duration, power_str)
-        _LOGGER.info("sigenergy service %s applied: %s", mode, resp)
+    async def handle_set_mode(call: ServiceCall) -> dict:
+        mode = call.data["mode"]
+        try:
+            resp = await api.set_mode(mode, call.data.get("duration", 30), call.data.get("power"))
+        except SigenAuthError as err:
+            entry.async_start_reauth(hass)
+            raise HomeAssistantError(f"Sigenergy login expired: {err}") from err
+        except (SigenApiError, ValueError) as err:
+            raise HomeAssistantError(f"Sigenergy set_mode failed: {err}") from err
+        _LOGGER.info("Sigenergy mode %s applied: %s", mode, resp)
+        await coordinator.async_request_refresh()
+        return {"code": resp.get("code"), "msg": resp.get("msg")}
 
-    hass.services.async_register(DOMAIN, "set_mode", handle_service)
-
+    if not hass.services.has_service(DOMAIN, "set_mode"):
+        hass.services.async_register(DOMAIN, "set_mode", handle_set_mode, schema=SET_MODE_SCHEMA,
+                                     supports_response=SupportsResponse.OPTIONAL)
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     hass.data[DOMAIN].pop(entry.entry_id, None)
-    return unload_ok
+    if not hass.data[DOMAIN]:
+        hass.services.async_remove(DOMAIN, "set_mode")
+    return ok

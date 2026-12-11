@@ -1,22 +1,18 @@
-sigenergy.set_mode:
-  name: Set Sigenergy Mode
-  description: Set mode with optional power and duration (30/60/90/120).
+set_mode:
+  name: Set Sigenergy mode
+  description: Override the battery for 30/60/90/120 minutes, or stop the override.
   fields:
     mode:
       required: true
       selector:
         select:
-          options:
-            - charge
-            - discharge
-            - hold
-            - self_consume
-            - stop
+          options: [charge, discharge, hold, self_consume, stop]
     duration:
       required: false
+      default: 30
       selector:
         select:
-          options: [30, 60, 90, 120]
+          options: ["30", "60", "90", "120"]
     power:
       required: false
       selector:
