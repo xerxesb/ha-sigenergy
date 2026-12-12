@@ -20,6 +20,7 @@ DEFAULT_BASE = "https://api-aus.sigencloud.com"
 async def _validate(hass, data: dict[str, Any], detail: dict[str, str]) -> str | None:
     data["token"] = clean_token(data["token"])
     data["station_id"] = str(data["station_id"]).strip()
+    data["sg_session"] = str(data.get("sg_session") or "").strip()
     api = SigenApi(async_get_clientsession(hass), data["base"], data["token"], data["station_id"],
                    refresh_token=data.get("refresh_token") or None, verify=data.get("verify", True),
                    sg_session=data.get("sg_session"))
@@ -60,6 +61,7 @@ class SigenergyFlow(config_entries.ConfigFlow, domain=DOMAIN):
             vol.Required("base", default=DEFAULT_BASE): str,
             vol.Required("token"): str,
             vol.Optional("refresh_token", default=""): str,
+            vol.Optional("sg_session", default=""): str,
             vol.Required("station_id"): str,
             vol.Optional("verify", default=True): bool,
         })
@@ -82,6 +84,7 @@ class SigenergyFlow(config_entries.ConfigFlow, domain=DOMAIN):
         schema = vol.Schema({
             vol.Required("token"): str,
             vol.Optional("refresh_token", default=""): str,
+            vol.Optional("sg_session", default=entry.data.get("sg_session", "")): str,
         })
         return self.async_show_form(step_id="reauth_confirm", data_schema=schema, errors=errors,
                                     description_placeholders=detail)
