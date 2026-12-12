@@ -2,34 +2,33 @@
   "config": {
     "step": {
       "user": {
-        "title": "Sigenergy (SigenCloud)",
+        "title": "Sigenergy (mySigen account)",
         "data": {
-          "base": "API base URL",
-          "token": "Access token",
-          "refresh_token": "Refresh token (lets the integration renew the access token)",
+          "username": "mySigen email",
+          "password": "mySigen password",
           "station_id": "Station ID",
-          "verify": "Verify TLS certificate",
-          "sg_session": "App session ID (the sg-session header; the token only works with it)"
+          "base": "API base URL",
+          "verify": "Verify TLS certificate"
         },
-        "description": "Paste the access token from the mySigen app (with or without 'bearer '). {error}"
+        "description": "Log in with your mySigen app account. The integration renews its own login, so it keeps working without new tokens. {error}"
       },
       "reauth_confirm": {
-        "title": "Sigenergy login expired",
+        "title": "Sigenergy login",
         "data": {
-          "token": "Access token",
-          "refresh_token": "Refresh token",
-          "sg_session": "App session ID (sg-session header)"
+          "username": "mySigen email",
+          "password": "mySigen password"
         },
-        "description": "{error}"
+        "description": "Enter your mySigen account so the integration can log itself in from now on. {error}"
       }
     },
     "error": {
-      "invalid_auth": "Token rejected: {error}",
-      "cannot_connect": "Could not read the station's energy flow: {error}"
+      "invalid_auth": "Login failed: {error}",
+      "cannot_connect": "Could not read the station: {error}"
     },
     "abort": {
       "already_configured": "This station is already set up",
-      "reauth_successful": "Login updated"
+      "reauth_successful": "Login updated",
+      "reconfigure_successful": "Login updated"
     }
   }
 }

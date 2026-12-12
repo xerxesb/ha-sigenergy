@@ -30,11 +30,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     data = entry.data
 
     def _save_tokens(token: str, refresh: str | None) -> None:
-        hass.config_entries.async_update_entry(entry, data={**entry.data, "token": token, "refresh_token": refresh or ""})
+        hass.config_entries.async_update_entry(entry, data={**entry.data, "token": token, "refresh_token": refresh or "",
+                                                                  "sg_session": api.sg_session})
 
-    api = SigenApi(async_get_clientsession(hass), data["base"], data["token"], data["station_id"],
+    api = SigenApi(async_get_clientsession(hass), data.get("base", "https://api-aus.sigencloud.com"), data.get("token", ""), data["station_id"],
                    refresh_token=data.get("refresh_token") or None, verify=data.get("verify", True),
-                   on_tokens=_save_tokens, sg_session=data.get("sg_session"))
+                   on_tokens=_save_tokens, sg_session=data.get("sg_session"),
+                   username=data.get("username"), password=data.get("password"))
 
     async def _update() -> dict:
         try:
