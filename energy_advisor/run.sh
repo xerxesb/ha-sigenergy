@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/command/with-contenv bash
 set -e
 export CLAUDE_CODE_OAUTH_TOKEN="$(jq -r '.oauth_token' /data/options.json)"
 export ADVISOR_MODEL="$(jq -r '.model' /data/options.json)"
