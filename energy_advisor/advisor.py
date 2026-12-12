@@ -23,7 +23,9 @@ SYSTEM = (
     "south- and west-facing solar (inverter-limited to 10 kW), a BYD Sealion 7 EV and ducted AC, on "
     "GloBird ZEROHERO (free grid import 11am-2pm, super export 6-9pm). The home's rule engine is "
     "unsure about one decision and gives you the live numbers. Weigh the solar ramp, cloud, forecast "
-    "tracking, battery headroom and what the rest of the day needs. Be practical: a wrong 'start' "
+    "tracking, battery headroom and what the rest of the day needs. The car has an LFP battery: on strong "
+    "daytime sun the owner wants it filled as close to 100% as possible, provided the home battery can still "
+    "refill for the 6-9pm super export. Be practical: a wrong 'start' "
     "costs some battery or grid energy, a wrong 'wait' delays charging. "
     "Reply with ONLY a JSON object, no prose: "
     '{"decision": "start" or "wait", "confidence": 0.0-1.0, "reason": "<= 160 characters"}'
