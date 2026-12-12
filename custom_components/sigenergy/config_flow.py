@@ -9,7 +9,7 @@ from homeassistant import config_entries
 from homeassistant.helpers import selector
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .api import SigenApi, SigenAuthError
+from .api import SigenApi, SigenAuthError, clean_token
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -19,26 +19,37 @@ PASSWORD = selector.TextSelector(selector.TextSelectorConfig(type=selector.TextS
 
 
 async def _validate(hass, data: dict[str, Any], detail: dict[str, str]) -> str | None:
-    """Log in with the mySigen account, then read the station once."""
+    """Either log in with a mySigen account (a second account the system is shared with is best),
+    or use a token + refresh token captured from the app. Then read the station once."""
     data["username"] = str(data.get("username") or "").strip()
+    data["token"] = clean_token(data.get("token") or "")
+    data["refresh_token"] = str(data.get("refresh_token") or "").strip()
+    data["sg_session"] = str(data.get("sg_session") or "").strip()
     data["station_id"] = str(data["station_id"]).strip()
-    api = SigenApi(async_get_clientsession(hass), data.get("base", DEFAULT_BASE), "", data["station_id"],
-                   verify=data.get("verify", True), sg_session=data.get("sg_session") or None,
-                   username=data["username"], password=data.get("password"))
-    if not await api.login():
+    use_login = bool(data["username"] and data.get("password"))
+    if not use_login and not data["token"]:
+        detail["error"] = "enter either an email + password, or an access token (with its refresh token and session ID)"
+        return "invalid_auth"
+    if not use_login:
+        data["username"], data["password"] = "", ""
+    api = SigenApi(async_get_clientsession(hass), data.get("base", DEFAULT_BASE), data["token"], data["station_id"],
+                   refresh_token=data["refresh_token"] or None, verify=data.get("verify", True),
+                   sg_session=data["sg_session"] or None,
+                   username=data["username"] or None, password=data.get("password") or None)
+    if use_login and not await api.login():
         detail["error"] = "mySigen rejected the email or password (see the Home Assistant log for the reply)"
         return "invalid_auth"
     try:
         flow = await api.energy_flow(attempts=1)
     except SigenAuthError as err:
-        detail["error"] = f"logged in, but the station refused the token: {err}"
+        detail["error"] = f"token rejected and could not be renewed: {err}"
         return "invalid_auth"
     except Exception as err:  # noqa: BLE001
         _LOGGER.warning("Sigenergy setup: energy flow request failed: %r", err)
         detail["error"] = f"{type(err).__name__}: {err}"[:300]
         return "cannot_connect"
     if not flow:
-        detail["error"] = "logged in, but no data came back for this station ID"
+        detail["error"] = "no data came back for this station ID"
         return "cannot_connect"
     data["token"], data["refresh_token"], data["sg_session"] = api.token, api.refresh_token or "", api.sg_session
     return None
@@ -58,8 +69,11 @@ class SigenergyFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 return self.async_create_entry(title="Sigenergy", data=user_input)
             errors["base"] = err
         schema = vol.Schema({
-            vol.Required("username"): str,
-            vol.Required("password"): PASSWORD,
+            vol.Optional("username", default=""): str,
+            vol.Optional("password", default=""): PASSWORD,
+            vol.Optional("token", default=""): str,
+            vol.Optional("refresh_token", default=""): str,
+            vol.Optional("sg_session", default=""): str,
             vol.Required("station_id"): str,
             vol.Optional("base", default=DEFAULT_BASE): str,
             vol.Optional("verify", default=True): bool,
@@ -84,8 +98,11 @@ class SigenergyFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 return self.async_update_reload_and_abort(entry, data=data)
             errors["base"] = err
         schema = vol.Schema({
-            vol.Required("username", default=entry.data.get("username", "")): str,
-            vol.Required("password"): PASSWORD,
+            vol.Optional("username", default=entry.data.get("username", "")): str,
+            vol.Optional("password", default=""): PASSWORD,
+            vol.Optional("token", default=""): str,
+            vol.Optional("refresh_token", default=""): str,
+            vol.Optional("sg_session", default=entry.data.get("sg_session", "")): str,
         })
         return self.async_show_form(step_id="reauth_confirm", data_schema=schema, errors=errors,
                                     description_placeholders=detail)

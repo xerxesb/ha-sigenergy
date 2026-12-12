@@ -4,21 +4,27 @@
       "user": {
         "title": "Sigenergy (mySigen account)",
         "data": {
-          "username": "mySigen email",
+          "username": "mySigen email (best: a second account the system is shared with)",
           "password": "mySigen password",
           "station_id": "Station ID",
           "base": "API base URL",
-          "verify": "Verify TLS certificate"
+          "verify": "Verify TLS certificate",
+          "token": "Access token (only if not using a login)",
+          "refresh_token": "Refresh token (from a capture of the app logging in)",
+          "sg_session": "App session ID (sg-session header that goes with the token)"
         },
-        "description": "Log in with your mySigen app account. The integration renews its own login, so it keeps working without new tokens. {error}"
+        "description": "Use EITHER a mySigen login (a second account you've shared the system with, so your phone app stays logged in) OR a token + refresh token + session ID captured from the app. With a login or a refresh token the integration renews itself. {error}"
       },
       "reauth_confirm": {
         "title": "Sigenergy login",
         "data": {
-          "username": "mySigen email",
-          "password": "mySigen password"
+          "username": "mySigen email (best: a second account the system is shared with)",
+          "password": "mySigen password",
+          "token": "Access token (only if not using a login)",
+          "refresh_token": "Refresh token (from a capture of the app logging in)",
+          "sg_session": "App session ID (sg-session header that goes with the token)"
         },
-        "description": "Enter your mySigen account so the integration can log itself in from now on. {error}"
+        "description": "Use EITHER a mySigen login (a second account you've shared the system with, so your phone app stays logged in) OR a token + refresh token + session ID captured from the app. With a login or a refresh token the integration renews itself. {error}"
       }
     },
     "error": {
