@@ -34,7 +34,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     api = SigenApi(async_get_clientsession(hass), data["base"], data["token"], data["station_id"],
                    refresh_token=data.get("refresh_token") or None, verify=data.get("verify", True),
-                   on_tokens=_save_tokens)
+                   on_tokens=_save_tokens, sg_session=data.get("sg_session"))
 
     async def _update() -> dict:
         try:

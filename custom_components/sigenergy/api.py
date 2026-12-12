@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
+import uuid
 from typing import Any, Awaitable, Callable
 
 import aiohttp
@@ -10,15 +12,32 @@ import aiohttp
 _LOGGER = logging.getLogger(__name__)
 
 CLIENT_BASIC = "Basic c2lnZW46c2lnZW4="
+# Mirrors the mySigen iOS app 4.4.1 (build 5385) request headers.
 APP_HEADERS = {
     "lang": "en_US",
     "auth-client-id": "sigen",
-    "sg-v": "3.3.2",
+    "sg-v": "4.4.1",
+    "sg-app-version": "4.4.1",
+    "sg-bui": "5385",
+    "sg-pkg": "com.sigen.sigenMainApp",
+    "sg-platform": "app",
+    "sg-source": "app",
+    "sg-page": "unknown",
     "version": "RELEASE",
     "sg-env": "1",
     "client-server": "aus",
+    "User-Agent": "sigen_app/5385 CFNetwork/3896.200.61 Darwin/27.2.0",
+    "Accept-Language": "en-AU,en;q=0.9",
     "Accept": "*/*",
 }
+
+
+def clean_token(token: str) -> str:
+    """Accept a token pasted with or without the 'bearer ' prefix, quotes or whitespace."""
+    t = (token or "").strip().strip('"').strip("'").strip()
+    if t.lower().startswith("bearer "):
+        t = t[7:].strip()
+    return t
 MODE_CODES = {"charge": "0", "discharge": "1", "hold": "2", "self_consume": "3", "stop": ""}
 DURATIONS = (30, 60, 90, 120)
 
@@ -41,27 +60,33 @@ class SigenApi:
         refresh_token: str | None = None,
         verify: bool = True,
         on_tokens: Callable[[str, str | None], Awaitable[None] | None] | None = None,
+        sg_session: str | None = None,
     ) -> None:
         self._session = session
         self.base = base.rstrip("/")
-        self.token = token
-        self.refresh_token = refresh_token or None
-        self.station_id = str(station_id)
+        self.token = clean_token(token)
+        self.refresh_token = (refresh_token or "").strip() or None
+        self.station_id = str(station_id).strip()
+        self.sg_session = sg_session or str(uuid.uuid4())
         self._ssl = None if verify else False
         self._on_tokens = on_tokens
 
     def _headers(self) -> dict[str, str]:
         return {**APP_HEADERS, "Authorization": f"bearer {self.token}",
-                "Content-Type": "application/json; charset=utf-8"}
+                "Content-Type": "application/json; charset=utf-8",
+                "sg-session": self.sg_session, "sg-log-id": str(uuid.uuid4()),
+                "sg-ts": str(int(time.time() * 1_000_000))}
 
     async def _request(self, method: str, path: str, *, params=None, json=None, retry_auth=True) -> dict[str, Any]:
         async with self._session.request(method, self.base + path, headers=self._headers(), params=params,
                                          json=json, ssl=self._ssl, timeout=aiohttp.ClientTimeout(total=15)) as r:
-            if r.status == 401:
+            if r.status in (401, 403):
                 if retry_auth and await self.refresh():
                     return await self._request(method, path, params=params, json=json, retry_auth=False)
                 raise SigenAuthError("token rejected")
-            r.raise_for_status()
+            if r.status >= 400:
+                text = (await r.text())[:200]
+                raise SigenApiError(f"{path}: HTTP {r.status} {text}")
             body = await r.json(content_type=None)
         code = body.get("code")
         if code in (401, 403, 11003, 11004) and retry_auth and await self.refresh():
