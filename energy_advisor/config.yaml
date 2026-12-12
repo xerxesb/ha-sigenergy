@@ -1,5 +1,5 @@
 name: Energy Advisor (Claude)
-version: "0.1.1"
+version: "0.1.2"
 slug: energy_advisor
 description: Asks Claude (via Claude Code on your subscription) for a second opinion on borderline energy decisions.
 arch:
