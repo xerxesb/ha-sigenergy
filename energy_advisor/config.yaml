@@ -1,0 +1,19 @@
+name: Energy Advisor (Claude)
+version: "0.1.0"
+slug: energy_advisor
+description: Asks Claude (via Claude Code on your subscription) for a second opinion on borderline energy decisions.
+arch:
+  - amd64
+  - aarch64
+init: false
+startup: services
+boot: auto
+homeassistant_api: true
+options:
+  oauth_token: ""
+  model: sonnet
+  timeout: 60
+schema:
+  oauth_token: password
+  model: str
+  timeout: int(10,180)
