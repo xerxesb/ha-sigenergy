@@ -86,6 +86,11 @@ class SigenApi:
                 raise SigenAuthError("token rejected")
             if r.status >= 400:
                 text = (await r.text())[:200]
+                # 424 + "用户凭证已过期" (user credentials expired) = access token expired
+                if r.status == 424 or "过期" in text or "expired" in text.lower():
+                    if retry_auth and await self.refresh():
+                        return await self._request(method, path, params=params, json=json, retry_auth=False)
+                    raise SigenAuthError(f"access token expired ({text})")
                 raise SigenApiError(f"{path}: HTTP {r.status} {text}")
             body = await r.json(content_type=None)
         code = body.get("code")
