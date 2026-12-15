@@ -1,7 +1,7 @@
 name: Energy Advisor (Claude)
-version: "0.1.3"
+version: "0.2.0"
 slug: energy_advisor
-description: Asks Claude (via Claude Code on your subscription) for a second opinion on borderline energy decisions.
+description: Asks Claude (Claude Code on your subscription) to check the energy plan and borderline decisions; logs every prompt and answer.
 arch:
   - amd64
   - aarch64
@@ -9,6 +9,9 @@ init: false
 startup: services
 boot: auto
 homeassistant_api: true
+map:
+  - type: share
+    read_only: false
 options:
   oauth_token: ""
   model: sonnet

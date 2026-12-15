@@ -1,34 +1,61 @@
-"""Energy advisor add-on.
+"""Energy advisor add-on (v0.2).
 
-Listens on Home Assistant's event bus for `energy_advisor_request` events
-({"id": ..., "question": ..., "snapshot": {...}}), asks Claude Code headless
-(`claude -p`) on the user's subscription, and fires `energy_advisor_response`
-({"id", "ok", "decision", "confidence", "reason"}). HA keeps its own rule as
-the fallback if no answer arrives in time.
+Listens on Home Assistant's event bus for `energy_advisor_request` events and asks
+Claude Code headless (`claude -p`) on the owner's Claude subscription.
+
+Request event data:
+  id        unique id (HA uses the request's context id)
+  kind      what is being asked, e.g. "plan_check", "morning_review", "revalidate",
+            "gate:export", "gate:car_night", "gate:precool", "early_solar"
+  question  plain-English question
+  choices   allowed decisions, e.g. ["go", "skip"] or ["ok", "adjust"] (default ["start", "wait"])
+  snapshot  dict of live numbers from HA
+
+Response event `energy_advisor_response`:
+  {id, kind, ok, decision, confidence, reason, actions, seconds, session_id, model, cost_usd}
+
+Every exchange (full prompt + raw answer) is appended to
+/share/energy_advisor/log.jsonl and the latest one is published as
+sensor.energy_advisor_last (attributes hold the prompt and answer), with a rolling
+list of the last 20 in sensor.energy_advisor_log, so they can be inspected in HA.
+HA always keeps its own rule as the fallback.
 """
 import asyncio
 import json
 import os
 import time
+from datetime import datetime, timezone
 
 import aiohttp
 
 WS_URL = "ws://supervisor/core/websocket"
+API = "http://supervisor/core/api"
 TOKEN = os.environ.get("SUPERVISOR_TOKEN", "")
 MODEL = os.environ.get("ADVISOR_MODEL", "sonnet")
 TIMEOUT = int(os.environ.get("ADVISOR_TIMEOUT", "60"))
+LOG_DIR = "/share/energy_advisor"
+HISTORY: list = []
+KEYS = ("time", "kind", "decision", "confidence", "reason", "seconds", "session_id")
 
-SYSTEM = (
-    "You are the energy advisor for a Sydney home with a 32 kWh Sigenergy battery, about 17 kW of "
-    "south- and west-facing solar (inverter-limited to 10 kW), a BYD Sealion 7 EV and ducted AC, on "
-    "GloBird ZEROHERO (free grid import 11am-2pm, super export 6-9pm). The home's rule engine is "
-    "unsure about one decision and gives you the live numbers. Weigh the solar ramp, cloud, forecast "
-    "tracking, battery headroom and what the rest of the day needs. The car has an LFP battery: on strong "
-    "daytime sun the owner wants it filled as close to 100% as possible, provided the home battery can still "
-    "refill for the 6-9pm super export. Be practical: a wrong 'start' "
-    "costs some battery or grid energy, a wrong 'wait' delays charging. "
-    "Reply with ONLY a JSON object, no prose: "
-    '{"decision": "start" or "wait", "confidence": 0.0-1.0, "reason": "<= 160 characters"}'
+HOUSE = (
+    "You are the energy advisor for a family home in Sydney, Australia. Hardware: 32 kWh Sigenergy battery, "
+    "about 17 kW of south- and west-facing solar (inverter-limited to 10 kW, slow morning ramp, afternoon peak), "
+    "BYD Sealion 7 EV (82.5 kWh LFP) on a slow trickle charger (about 1.4-2.5 kW), iZone ducted AC (zones: "
+    "Kids+Hall, Master Bed upstairs; Living Room, Offices downstairs; upstairs only from 10pm). Tariff GloBird "
+    "ZEROHERO: free grid import 11am-2pm, super export credit 6-9pm (first 15 kWh), $1/day credit if import stays "
+    "under 0.03 kWh/h 6-9pm.\n"
+    "Owner's rules, in priority order: (1) effectively ZERO paid grid import: the home battery must reach "
+    "morning solar; export only what is truly spare. (2) If the owner turns the AC on himself it is never "
+    "overridden. (3) Comfort: on hot or muggy nights keep the bedrooms 23.6-24.4 C (24.6 woke him); on hot "
+    "days keep the house comfortable, the kids get unhappy above about 25. (4) On strong sun fill the car "
+    "towards 100%. (5) Never suggest voice announcements other than the single 8:30pm one. "
+    "Plans must be physically achievable (charger rate x hours, battery kWh, AC kW x hours).\n"
+)
+
+FORMAT = (
+    "Reply with ONLY a JSON object, no prose before or after: "
+    '{"decision": <one of %s>, "confidence": 0.0-1.0, "reason": "<= 200 characters, plain English", '
+    '"actions": ["<= 3 short concrete suggestions, may be empty"]}'
 )
 
 
@@ -36,8 +63,11 @@ def log(*a):
     print("[advisor]", *a, flush=True)
 
 
-async def ask_claude(question: str, snapshot: dict) -> dict:
-    prompt = f"{SYSTEM}\n\nQuestion: {question}\n\nLive numbers (JSON):\n{json.dumps(snapshot, indent=1)}"
+async def ask_claude(req: dict):
+    choices = req.get("choices") or ["start", "wait"]
+    prompt = (f"{HOUSE}\nTask ({req.get('kind', 'decision')}): {req.get('question', '')}\n\n"
+              f"Live numbers from Home Assistant (JSON):\n{json.dumps(req.get('snapshot', {}), indent=1)}\n\n"
+              + FORMAT % json.dumps(choices))
     proc = await asyncio.create_subprocess_exec(
         "claude", "-p", prompt, "--output-format", "json", "--model", MODEL, "--max-turns", "1",
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, cwd="/data")
@@ -45,25 +75,64 @@ async def ask_claude(question: str, snapshot: dict) -> dict:
         out, err = await asyncio.wait_for(proc.communicate(), TIMEOUT)
     except asyncio.TimeoutError:
         proc.kill()
-        return {"ok": False, "reason": f"Claude took longer than {TIMEOUT}s"}
+        return {"ok": False, "reason": f"Claude took longer than {TIMEOUT}s"}, prompt, ""
+    raw = out.decode()
     if proc.returncode != 0:
-        return {"ok": False, "reason": (err.decode() or out.decode())[-200:].strip()}
+        return {"ok": False, "reason": (err.decode() or raw)[-200:].strip()}, prompt, raw
     try:
-        text = json.loads(out.decode()).get("result", "")
+        meta = json.loads(raw)
+        text = meta.get("result", "")
         s, e = text.find("{"), text.rfind("}")
         ans = json.loads(text[s:e + 1])
-        decision = "start" if str(ans.get("decision", "")).lower() == "start" else "wait"
+        decision = str(ans.get("decision", "")).lower()
+        if decision not in choices:
+            decision = choices[-1]
         conf = max(0.0, min(1.0, float(ans.get("confidence", 0))))
-        return {"ok": True, "decision": decision, "confidence": round(conf, 2), "reason": str(ans.get("reason", ""))[:200]}
+        res = {"ok": True, "decision": decision, "confidence": round(conf, 2),
+               "reason": str(ans.get("reason", ""))[:240],
+               "actions": [str(a)[:160] for a in (ans.get("actions") or [])][:3],
+               "session_id": meta.get("session_id"), "cost_usd": meta.get("total_cost_usd"),
+               "model": ",".join((meta.get("modelUsage") or {}).keys()) or MODEL}
+        return res, prompt, text
     except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "reason": f"unreadable answer: {exc}"}
+        return {"ok": False, "reason": f"unreadable answer: {exc}"}, prompt, raw
+
+
+async def publish(http, req: dict, res: dict, prompt: str, answer: str):
+    entry = {"time": datetime.now(timezone.utc).isoformat(timespec="seconds"), "kind": req.get("kind"),
+             "question": req.get("question"), **res}
+    try:
+        os.makedirs(LOG_DIR, exist_ok=True)
+        with open(f"{LOG_DIR}/log.jsonl", "a") as f:
+            f.write(json.dumps({**entry, "prompt": prompt, "answer": answer}) + "\n")
+    except OSError as exc:
+        log("log file:", exc)
+    HISTORY.insert(0, {k: entry.get(k) for k in KEYS})
+    del HISTORY[20:]
+    h = {"Authorization": f"Bearer {TOKEN}"}
+    state = f"{req.get('kind')}: {res.get('decision', 'error')}"[:250]
+    attrs = {**entry, "prompt": prompt[-6000:], "answer": answer[:3000],
+             "friendly_name": "Energy advisor last answer", "icon": "mdi:robot"}
+    try:
+        await http.post(f"{API}/states/sensor.energy_advisor_last", json={"state": state, "attributes": attrs}, headers=h)
+        await http.post(f"{API}/states/sensor.energy_advisor_log", headers=h, json={
+            "state": len(HISTORY), "attributes": {"entries": HISTORY, "friendly_name": "Energy advisor log", "icon": "mdi:history"}})
+    except Exception as exc:  # noqa: BLE001
+        log("publish:", repr(exc))
 
 
 async def main():
     msg_id = 1
+    try:
+        with open(f"{LOG_DIR}/log.jsonl") as f:
+            for line in f.readlines()[-20:][::-1]:
+                e = json.loads(line)
+                HISTORY.append({k: e.get(k) for k in KEYS})
+    except (OSError, ValueError):
+        pass
     while True:
         try:
-            async with aiohttp.ClientSession() as s, s.ws_connect(WS_URL, heartbeat=30) as ws:
+            async with aiohttp.ClientSession() as http, http.ws_connect(WS_URL, heartbeat=30) as ws:
                 await ws.receive_json()
                 await ws.send_json({"type": "auth", "access_token": TOKEN})
                 auth = await ws.receive_json()
@@ -76,11 +145,12 @@ async def main():
                 async def handle(data):
                     nonlocal msg_id
                     t0 = time.time()
-                    res = await ask_claude(data.get("question", ""), data.get("snapshot", {}))
-                    res.update({"id": data.get("id"), "seconds": round(time.time() - t0, 1)})
+                    res, prompt, answer = await ask_claude(data)
+                    res.update({"id": data.get("id"), "kind": data.get("kind"), "seconds": round(time.time() - t0, 1)})
                     log("answer", json.dumps(res))
                     await ws.send_json({"id": msg_id, "type": "fire_event", "event_type": "energy_advisor_response", "event_data": res})
                     msg_id += 1
+                    await publish(http, data, res, prompt, answer)
 
                 async for m in ws:
                     if m.type != aiohttp.WSMsgType.TEXT:
