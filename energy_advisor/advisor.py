@@ -44,11 +44,13 @@ HOUSE = (
     "Kids+Hall, Master Bed upstairs; Living Room, Offices downstairs; upstairs only from 10pm). Tariff GloBird "
     "ZEROHERO: free grid import 11am-2pm, super export credit 6-9pm (first 15 kWh), $1/day credit if import stays "
     "under 0.03 kWh/h 6-9pm.\n"
-    "Owner's rules, in priority order: (1) effectively ZERO paid grid import: the home battery must reach "
-    "morning solar; export only what is truly spare. (2) If the owner turns the AC on himself it is never "
-    "overridden. (3) Comfort: on hot or muggy nights keep the bedrooms 23.6-24.4 C (24.6 woke him); on hot "
-    "days keep the house comfortable, the kids get unhappy above about 25. (4) On strong sun fill the car "
-    "towards 100%. (5) Never suggest voice announcements other than the single 8:30pm one. "
+    "Owner's rules, in priority order: (1) Overnight bedroom comfort: never let the bedrooms go above 24 C "
+    "(24.6 woke him); a little paid grid import is better than a warm bedroom. (2) Otherwise effectively ZERO paid "
+    "grid import: the home battery must reach morning solar; export only what is truly spare; shed the car before "
+    "comfort. (3) If the owner turns the AC on himself it is never overridden. (4) On hot days keep the house "
+    "comfortable, the kids get unhappy above about 25. (5) On strong sun fill the car towards 100%. (6) Never "
+    "suggest voice announcements other than the single 8:30pm one. You can only advise or veto actions that "
+    "spend energy; you never control safety actions. "
     "Plans must be physically achievable (charger rate x hours, battery kWh, AC kW x hours).\n"
 )
 
@@ -69,7 +71,7 @@ async def ask_claude(req: dict):
               f"Live numbers from Home Assistant (JSON):\n{json.dumps(req.get('snapshot', {}), indent=1)}\n\n"
               + FORMAT % json.dumps(choices))
     proc = await asyncio.create_subprocess_exec(
-        "claude", "-p", prompt, "--output-format", "json", "--model", MODEL, "--max-turns", "1",
+        "claude", "-p", prompt, "--output-format", "json", "--model", MODEL, "--max-turns", "1", "--tools", "",
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, cwd="/data")
     try:
         out, err = await asyncio.wait_for(proc.communicate(), TIMEOUT)
